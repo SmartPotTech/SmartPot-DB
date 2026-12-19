@@ -12,12 +12,12 @@ READER_USER="${SMARTPOT_READER_USERNAME:-smartpot_reader}"
 READER_PASSWORD="${SMARTPOT_READER_PASSWORD:-}"
 
 if [ "${#APP_PASSWORD}" -lt 16 ]; then
-    echo "SMARTPOT_DB_PASSWORD must be at least 16 characters" >&2
-    exit 1
+	echo "SMARTPOT_DB_PASSWORD must be at least 16 characters" >&2
+	exit 1
 fi
 
 psql_super() {
-    psql -v ON_ERROR_STOP=1 --no-psqlrc --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" "$@"
+	psql -v ON_ERROR_STOP=1 --no-psqlrc --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" "$@"
 }
 
 echo "SmartPot: applying schema to database '$POSTGRES_DB'"
@@ -79,12 +79,12 @@ SQL
 # Rol opcional de solo lectura para el entrenador de la IA: ve la telemetría y, de los cultivos, solo el id, la especie
 # y si es real o virtual (ni dueños, ni nombres, ni claves de dispositivo).
 if [ -n "$READER_PASSWORD" ]; then
-    if [ "${#READER_PASSWORD}" -lt 16 ]; then
-        echo "SMARTPOT_READER_PASSWORD must be at least 16 characters" >&2
-        exit 1
-    fi
-    echo "SmartPot: creating read-only role '$READER_USER'"
-    psql_super --set=reader_user="$READER_USER" --set=reader_password="$READER_PASSWORD" --set=app_db="$POSTGRES_DB" <<'SQL'
+	if [ "${#READER_PASSWORD}" -lt 16 ]; then
+		echo "SMARTPOT_READER_PASSWORD must be at least 16 characters" >&2
+		exit 1
+	fi
+	echo "SmartPot: creating read-only role '$READER_USER'"
+	psql_super --set=reader_user="$READER_USER" --set=reader_password="$READER_PASSWORD" --set=app_db="$POSTGRES_DB" <<'SQL'
 SELECT format('CREATE ROLE %I LOGIN PASSWORD %L', :'reader_user', :'reader_password')
 WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = :'reader_user')
 UNION ALL
@@ -104,10 +104,10 @@ SQL
 fi
 
 if [ "$(printf '%s' "${SMARTPOT_SEED_DEMO:-false}" | tr '[:upper:]' '[:lower:]')" = "true" ]; then
-    echo "SmartPot: loading demo data (demo@smartpot.app / SmartPot2026)"
-    psql_super -f /opt/smartpot/demo.sql
+	echo "SmartPot: loading demo data (demo@smartpot.app / SmartPot2026)"
+	psql_super -f /opt/smartpot/demo.sql
 else
-    echo "SmartPot: SMARTPOT_SEED_DEMO=false, database left empty"
+	echo "SmartPot: SMARTPOT_SEED_DEMO=false, database left empty"
 fi
 
 echo "SmartPot: initialization complete"

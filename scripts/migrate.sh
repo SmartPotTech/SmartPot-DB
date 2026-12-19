@@ -11,13 +11,13 @@ DATABASE="${POSTGRES_DB:-smartpot}"
 ADMIN_USER="${POSTGRES_USER:-postgres}"
 
 log() {
-    echo "SmartPot: $*"
+	echo "SmartPot: $*"
 }
 
 # Todas las consultas de administración usan la cuenta dueña del esquema. -v ON_ERROR_STOP=1 evita que un error
 # intermedio deje la migración a medias con un código de salida 0.
 psql_admin() {
-    psql -v ON_ERROR_STOP=1 --no-psqlrc --username "$ADMIN_USER" --dbname "$DATABASE" "$@"
+	psql -v ON_ERROR_STOP=1 --no-psqlrc --username "$ADMIN_USER" --dbname "$DATABASE" "$@"
 }
 
 log "preflight: expiring duplicate in-flight commands and removing orphan rows"
@@ -105,8 +105,8 @@ SELECT CASE
        END")
 
 if [ "$needs_constraints" = "1" ]; then
-    log "temporarily disabling compression to add integrity constraints to readings"
-    psql_admin <<'SQL'
+	log "temporarily disabling compression to add integrity constraints to readings"
+	psql_admin <<'SQL'
 SELECT decompress_chunk(chunk, TRUE)
 FROM show_chunks('readings') AS chunk;
 ALTER TABLE readings SET (timescaledb.compress = FALSE);
@@ -119,8 +119,8 @@ psql_admin -f /opt/smartpot/schema.sql
 # Se recompresión solo lo que ya estaba fuera de la ventana de 12 horas antes de la migración; los fragmentos
 # recientes los tomará la política de compresión en su siguiente ejecución.
 if [ "$needs_constraints" = "1" ]; then
-    log "recompressing chunks older than 12 hours"
-    psql_admin <<'SQL'
+	log "recompressing chunks older than 12 hours"
+	psql_admin <<'SQL'
 SELECT compress_chunk(chunk, TRUE)
 FROM show_chunks('readings', now() - INTERVAL '12 hours') AS chunk;
 SQL
