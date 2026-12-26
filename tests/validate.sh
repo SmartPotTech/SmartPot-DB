@@ -231,8 +231,17 @@ check "shared_buffers needs no restart" "$(sql_value root "SELECT pending_restar
 # Esquema relacional, hipertabla, índices y políticas
 # ------------------------------------------------------------------------------
 
-check "eleven base tables" \
-	"$(sql_value root "SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='public' AND c.relkind='r'")" "11"
+check "twelve base tables" \
+	"$(sql_value root "SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='public' AND c.relkind='r'")" "12"
+
+check "users.session_version column exists with default 0" \
+	"$(sql_value root "SELECT count(*) FROM information_schema.columns WHERE table_schema='public' AND table_name='users' AND column_name='session_version' AND is_nullable='NO' AND column_default='0'")" "1"
+
+check "revoked_jwt_tokens_expires index exists" \
+	"$(sql_value root "SELECT count(*) FROM pg_indexes WHERE schemaname='public' AND indexname='revoked_jwt_tokens_expires'")" "1"
+
+check "commands_agent_activations_recent partial index exists and is valid" \
+	"$(sql_value root "SELECT count(*) FROM pg_index i JOIN pg_class c ON c.oid=i.indexrelid JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='public' AND c.relname='commands_agent_activations_recent' AND i.indisvalid")" "1"
 
 check "readings is a TimescaleDB hypertable" \
 	"$(sql_value root "SELECT count(*) FROM timescaledb_information.hypertables WHERE hypertable_schema='public' AND hypertable_name='readings'")" "1"
@@ -460,6 +469,25 @@ expect_ok "crop channels accept digest_hours 24" app \
 expect_rejected "channel links reject failures -1" app \
 	"INSERT INTO channel_links (id,user_id,type,address,enabled,failures) VALUES ('$LINK_BAD','$FIX_USER','TELEGRAM','ci-failures',true,-1)" "channel_links_failures_check"
 
+expect_rejected "users reject negative session_version" app \
+	"UPDATE users SET session_version = -1 WHERE id = '$FIX_USER'" "users_session_version_check"
+
+expect_ok "application role stores and queries revoked_jwt_tokens" app \
+	"INSERT INTO revoked_jwt_tokens (jti, expires_at) VALUES ('jti-0000000001', now() + interval '1 hour') RETURNING jti" "jti-0000000001"
+
+expect_ok "application role purges revoked_jwt_tokens" app \
+	"DELETE FROM revoked_jwt_tokens WHERE jti = 'jti-0000000001' RETURNING 'ok'" "ok"
+
+# Actualización zero-downtime de users sin session_version: migrate.sh debe restaurar la columna con valor 0.
+root "ALTER TABLE users DROP COLUMN session_version" >/dev/null
+check "legacy users table lacks session_version before migrate" \
+	"$(sql_value root "SELECT count(*) FROM information_schema.columns WHERE table_schema='public' AND table_name='users' AND column_name='session_version'")" "0"
+run_migrate
+check "session_version upgrade migration exits 0" "$migrate_rc" "0"
+check "session_version upgrade migration has no ERROR output" "$migrate_errors" "0"
+check "session_version upgrade preserves existing users at version 0" \
+	"$(sql_value root "SELECT session_version FROM users WHERE id='$FIX_USER'")" "0"
+
 expect_rejected "non-hex user id is rejected by the format check" app \
 	"INSERT INTO users (id,email,password_hash,role,created_at) VALUES ('$BAD_USER','ci-bad-id@example.com',repeat('x',60),'USER',now())" "users_id_format_check"
 
@@ -560,6 +588,8 @@ expect_rejected "reader role cannot select access tokens" reader \
 	"SELECT count(*) FROM access_tokens" "permission denied"
 expect_rejected "reader role cannot select password reset tokens" reader \
 	"SELECT count(*) FROM password_reset_tokens" "permission denied"
+expect_rejected "reader role cannot select revoked jwt tokens" reader \
+	"SELECT count(*) FROM revoked_jwt_tokens" "permission denied"
 check "reader role has no INSERT grant on readings" \
 	"$(sql_value root "SELECT has_table_privilege('smartpot_reader','readings','INSERT')")" "f"
 expect_rejected "reader role cannot insert readings" reader \
@@ -575,6 +605,8 @@ expect_rejected "ingest role cannot delete readings" ingest \
 	"DELETE FROM readings WHERE id='$INGEST_READ'" "permission denied"
 expect_rejected "ingest role cannot select users" ingest \
 	"SELECT count(*) FROM users" "permission denied"
+expect_rejected "ingest role cannot select revoked jwt tokens" ingest \
+	"SELECT count(*) FROM revoked_jwt_tokens" "permission denied"
 
 root "CREATE ROLE ci_nobody LOGIN" >/dev/null
 check "role without grants has no CONNECT or schema USAGE" \

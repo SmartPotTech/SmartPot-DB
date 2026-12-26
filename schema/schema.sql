@@ -17,15 +17,18 @@ CREATE EXTENSION IF NOT EXISTS timescaledb;
 -- Cuentas de la plataforma.
 CREATE TABLE IF NOT EXISTS users
 (
-    id            CHAR(24) PRIMARY KEY,
-    name          TEXT        NOT NULL DEFAULT '',
-    last_name     TEXT        NOT NULL DEFAULT '',
-    email         TEXT        NOT NULL,
-    password_hash TEXT        NOT NULL,
-    role          TEXT        NOT NULL CHECK (role IN ('USER', 'ADMIN')),
-    created_at    TIMESTAMPTZ NOT NULL,
-    updated_at    TIMESTAMPTZ
+    id              CHAR(24) PRIMARY KEY,
+    name            TEXT        NOT NULL DEFAULT '',
+    last_name       TEXT        NOT NULL DEFAULT '',
+    email           TEXT        NOT NULL,
+    password_hash   TEXT        NOT NULL,
+    role            TEXT        NOT NULL CHECK (role IN ('USER', 'ADMIN')),
+    session_version INTEGER     NOT NULL DEFAULT 0,
+    created_at      TIMESTAMPTZ NOT NULL,
+    updated_at      TIMESTAMPTZ
 );
+-- Migración en línea sin reescritura (PostgreSQL 11+): respalda versiones de sesión JWT ante reinicios de caché (H8).
+ALTER TABLE users ADD COLUMN IF NOT EXISTS session_version INTEGER NOT NULL DEFAULT 0;
 CREATE UNIQUE INDEX IF NOT EXISTS users_email_key ON users (email);
 
 -- Cultivos reales (con dispositivo) o virtuales (simulados). kind y form son fijos/editables según la API.
@@ -158,6 +161,11 @@ CREATE UNIQUE INDEX IF NOT EXISTS commands_one_inflight_per_actuator
     ON commands (actuator_id)
     WHERE status IN ('PENDING', 'SENT');
 
+-- Índice parcial sin bloqueo para el conteo diario de dosis automáticas del agente (H13).
+CREATE INDEX CONCURRENTLY IF NOT EXISTS commands_agent_activations_recent
+    ON commands (crop_id, actuator_type, created_at DESC)
+    WHERE source = 'AGENT' AND action = 'ACTIVATE' AND status IN ('PENDING', 'SENT', 'EXECUTED');
+
 -- Alertas del cultivo, del dispositivo y del asistente de IA que ve la PWA. crop_id es opcional.
 CREATE TABLE IF NOT EXISTS notifications
 (
@@ -259,6 +267,15 @@ CREATE TABLE IF NOT EXISTS access_tokens
 CREATE UNIQUE INDEX IF NOT EXISTS access_tokens_hash_key ON access_tokens (token_hash);
 CREATE INDEX IF NOT EXISTS access_tokens_user ON access_tokens (user_id);
 
+-- Revocaciones duraderas de JWT en logout (jti hasta su expiración natural, sin datos personales; H8).
+CREATE TABLE IF NOT EXISTS revoked_jwt_tokens
+(
+    jti        TEXT        PRIMARY KEY,
+    expires_at TIMESTAMPTZ NOT NULL,
+    revoked_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS revoked_jwt_tokens_expires ON revoked_jwt_tokens (expires_at);
+
 ------------------------------------------------------------------------------
 -- Integridad referencial
 ------------------------------------------------------------------------------
@@ -353,6 +370,7 @@ DECLARE
 BEGIN
     FOR item IN
         SELECT * FROM (VALUES
+            ('users', 'users_session_version_check', $c$CHECK (session_version >= 0)$c$),
             ('readings', 'readings_ph_range_check', $c$CHECK (ph BETWEEN 0 AND 14)$c$),
             ('readings', 'readings_humidity_range_check', $c$CHECK (humidity BETWEEN 0 AND 100)$c$),
             ('readings', 'readings_soil_moisture_range_check', $c$CHECK (soil_moisture BETWEEN 0 AND 100)$c$),
