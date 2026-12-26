@@ -76,9 +76,33 @@ WHERE NOT EXISTS (SELECT 1 FROM crops c WHERE c.id = vd.crop_id);
 DELETE
 FROM actuators a
 WHERE NOT EXISTS (SELECT 1 FROM crops c WHERE c.id = a.crop_id);
-DELETE
-FROM readings r
-WHERE NOT EXISTS (SELECT 1 FROM crops c WHERE c.id = r.crop_id);
+
+-- Si readings ya tiene su llave foránea no pueden existir lecturas huérfanas; omitir el DELETE evita
+-- descomprimir cientos de miles de tuplas comprimidas en TimescaleDB. En bases heredadas sin la llave
+-- foránea solo se borran los crop_id huérfanos detectados levantando el límite en la transacción.
+DO $clean_orphan_readings$
+DECLARE
+    orphan_crops CHAR(24)[];
+BEGIN
+    IF to_regclass('public.readings') IS NOT NULL
+       AND NOT EXISTS (
+           SELECT 1
+           FROM pg_constraint
+           WHERE conrelid = 'public.readings'::regclass
+             AND conname = 'readings_crop_id_fkey'
+       ) THEN
+        SELECT COALESCE(array_agg(DISTINCT r.crop_id), ARRAY[]::CHAR(24)[])
+        INTO orphan_crops
+        FROM readings r
+        WHERE NOT EXISTS (SELECT 1 FROM crops c WHERE c.id = r.crop_id);
+
+        IF cardinality(orphan_crops) > 0 THEN
+            PERFORM set_config('timescaledb.max_tuples_decompressed_per_dml_transaction', '0', TRUE);
+            DELETE FROM readings WHERE crop_id = ANY(orphan_crops);
+        END IF;
+    END IF;
+END
+$clean_orphan_readings$;
 
 -- Cultivos cuyo dueño ya no existe. Al llegar aquí sus hijos ya fueron limpiados.
 DELETE

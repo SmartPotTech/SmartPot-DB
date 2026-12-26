@@ -629,7 +629,18 @@ check "second idempotent migration has no ERROR output" "$migrate_errors" "0"
 # ------------------------------------------------------------------------------
 
 # Una lectura de hace 40 días garantiza un fragmento fuera de la ventana de 12 h, que es el que se comprime.
+# Se insertan además 25 lecturas comprimidas y se fija un límite de descompresión DML de 10 tuplas para
+# reproducir la condición de producción sobre hipertablas comprimidas en migrate.sh.
 root "INSERT INTO readings (id,crop_id,measured_at,source,temperature) VALUES ('$OLD_READ','$FIX_CROP',now() - interval '40 days','MQTT',21.5)" >/dev/null
+root "INSERT INTO readings (id,crop_id,measured_at,source,temperature) SELECT lpad(to_hex(g), 24, 'b'), '$FIX_CROP', now() - interval '40 days' + (g || ' seconds')::interval, 'MQTT', 21.5 FROM generate_series(1, 25) AS g" >/dev/null
+root "SELECT compress_chunk(chunk, TRUE) FROM show_chunks('readings', now() - interval '12 hours') AS chunk" >/dev/null
+root "ALTER SYSTEM SET timescaledb.max_tuples_decompressed_per_dml_transaction = 10" >/dev/null
+root "SELECT pg_reload_conf()" >/dev/null
+
+# Con readings_crop_id_fkey vigente, migrate.sh no debe descomprimir fragmentos ni superar el límite DML.
+run_migrate
+check "compressed idempotent migration exits 0 under strict decompression limit" "$migrate_rc" "0"
+check "compressed idempotent migration has no ERROR output under strict limit" "$migrate_errors" "0"
 
 # Se reproduce el estado que migrate.sh debe reparar: descompresión total, compresión desactivada y llave ausente.
 root "SELECT decompress_chunk(chunk, TRUE) FROM show_chunks('readings') AS chunk" >/dev/null
@@ -638,8 +649,8 @@ root "ALTER TABLE readings DROP CONSTRAINT readings_crop_id_fkey" >/dev/null
 check "destructive test removes the readings foreign key" \
 	"$(sql_value root "SELECT count(*) FROM pg_constraint c JOIN pg_class t ON t.oid=c.conrelid JOIN pg_namespace n ON n.oid=t.relnamespace WHERE n.nspname='public' AND t.relname='readings' AND c.conname='readings_crop_id_fkey'")" "0"
 
-# Se vuelve a activar la compresión y se comprimen los fragmentos antiguos; migrate.sh debe detectar la llave
-# ausente, descomprimir, aplicar el esquema y recompresión lo antiguo.
+# Se inserta una lectura huérfana y se vuelve a activar la compresión bajo el límite estricto de 10 tuplas.
+root "INSERT INTO readings (id,crop_id,measured_at,source,temperature) VALUES ('cccccccccccccccccccccccc','$MISSING_CROP',now() - interval '40 days','MQTT',20.0)" >/dev/null
 root "ALTER TABLE readings SET (timescaledb.compress, timescaledb.compress_segmentby = 'crop_id', timescaledb.compress_orderby = 'measured_at DESC')" >/dev/null
 root "SELECT compress_chunk(chunk, TRUE) FROM show_chunks('readings', now() - interval '12 hours') AS chunk" >/dev/null
 check "destructive test leaves compression enabled" \
@@ -648,8 +659,12 @@ check "destructive test compresses at least one chunk" \
 	"$(sql_value root "SELECT count(*) > 0 FROM timescaledb_information.chunks WHERE hypertable_name='readings' AND is_compressed")" "t"
 
 run_migrate
+root "ALTER SYSTEM RESET timescaledb.max_tuples_decompressed_per_dml_transaction" >/dev/null
+root "SELECT pg_reload_conf()" >/dev/null
 check "compression recovery migration exits 0" "$migrate_rc" "0"
 check "compression recovery migration has no ERROR output" "$migrate_errors" "0"
+check "compression recovery removes orphan compressed reading" \
+	"$(sql_value root "SELECT count(*) FROM readings WHERE crop_id='$MISSING_CROP'")" "0"
 check "compression recovery restores the readings foreign key" \
 	"$(sql_value root "SELECT count(*) FROM pg_constraint c JOIN pg_class t ON t.oid=c.conrelid JOIN pg_namespace n ON n.oid=t.relnamespace WHERE n.nspname='public' AND t.relname='readings' AND c.conname='readings_crop_id_fkey'")" "1"
 check "compression recovery re-enables compression" \
