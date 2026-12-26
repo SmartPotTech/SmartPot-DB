@@ -281,26 +281,27 @@ CREATE INDEX IF NOT EXISTS revoked_jwt_tokens_expires ON revoked_jwt_tokens (exp
 ------------------------------------------------------------------------------
 
 -- Las llaves foráneas se agregan con un bloque idempotente porque CREATE TABLE IF NOT EXISTS no altera tablas que
--- ya existen. ON DELETE CASCADE elimina el dato dependiente con su dueño; notifications.crop_id usa SET NULL para
--- conservar el aviso de cuenta cuando se borra el cultivo.
+-- ya existen. El orden va de tablas hoja a tablas raíz (hijo→padre) para coincidir con el orden de bloqueos de
+-- INSERT/UPDATE concurrentes y evitar interbloqueos durante migraciones en línea. ON DELETE CASCADE elimina el dato
+-- dependiente con su dueño; notifications.crop_id usa SET NULL para conservar el aviso de cuenta.
 DO $foreign_keys$
 DECLARE
     item RECORD;
 BEGIN
     FOR item IN
         SELECT * FROM (VALUES
-            ('crops', 'crops_owner_id_fkey', $c$FOREIGN KEY (owner_id) REFERENCES users (id) ON DELETE CASCADE$c$),
+            ('commands', 'commands_actuator_id_fkey', $c$FOREIGN KEY (actuator_id) REFERENCES actuators (id) ON DELETE CASCADE$c$),
+            ('commands', 'commands_crop_id_fkey', $c$FOREIGN KEY (crop_id) REFERENCES crops (id) ON DELETE CASCADE$c$),
             ('readings', 'readings_crop_id_fkey', $c$FOREIGN KEY (crop_id) REFERENCES crops (id) ON DELETE CASCADE$c$),
             ('actuators', 'actuators_crop_id_fkey', $c$FOREIGN KEY (crop_id) REFERENCES crops (id) ON DELETE CASCADE$c$),
-            ('commands', 'commands_crop_id_fkey', $c$FOREIGN KEY (crop_id) REFERENCES crops (id) ON DELETE CASCADE$c$),
-            ('commands', 'commands_actuator_id_fkey', $c$FOREIGN KEY (actuator_id) REFERENCES actuators (id) ON DELETE CASCADE$c$),
-            ('notifications', 'notifications_user_id_fkey', $c$FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE$c$),
             ('notifications', 'notifications_crop_id_fkey', $c$FOREIGN KEY (crop_id) REFERENCES crops (id) ON DELETE SET NULL$c$),
-            ('password_reset_tokens', 'password_reset_tokens_user_id_fkey', $c$FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE$c$),
-            ('channel_links', 'channel_links_user_id_fkey', $c$FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE$c$),
+            ('notifications', 'notifications_user_id_fkey', $c$FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE$c$),
             ('crop_channels', 'crop_channels_crop_id_fkey', $c$FOREIGN KEY (crop_id) REFERENCES crops (id) ON DELETE CASCADE$c$),
             ('virtual_devices', 'virtual_devices_crop_id_fkey', $c$FOREIGN KEY (crop_id) REFERENCES crops (id) ON DELETE CASCADE$c$),
-            ('access_tokens', 'access_tokens_user_id_fkey', $c$FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE$c$)
+            ('password_reset_tokens', 'password_reset_tokens_user_id_fkey', $c$FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE$c$),
+            ('channel_links', 'channel_links_user_id_fkey', $c$FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE$c$),
+            ('access_tokens', 'access_tokens_user_id_fkey', $c$FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE$c$),
+            ('crops', 'crops_owner_id_fkey', $c$FOREIGN KEY (owner_id) REFERENCES users (id) ON DELETE CASCADE$c$)
         ) AS definitions(table_name, constraint_name, definition)
     LOOP
         IF NOT EXISTS (
@@ -318,38 +319,38 @@ $foreign_keys$;
 ------------------------------------------------------------------------------
 
 -- Los ids son ObjectId de 24 caracteres hexadecimales. Las columnas anulables aceptan NULL, pero cualquier valor
--- presente debe cumplir el formato; así un cliente no puede crear filas con ids arbitrarios.
+-- presente debe cumplir el formato; el orden hijo→padre evita deadlocks con escrituras concurrentes de telemetría.
 DO $format_checks$
 DECLARE
     item RECORD;
 BEGIN
     FOR item IN
         SELECT * FROM (VALUES
-            ('users', 'users_id_format_check', $c$CHECK (id ~ '^[0-9a-f]{24}$')$c$),
-            ('crops', 'crops_id_format_check', $c$CHECK (id ~ '^[0-9a-f]{24}$')$c$),
-            ('crops', 'crops_owner_id_format_check', $c$CHECK (owner_id ~ '^[0-9a-f]{24}$')$c$),
+            ('commands', 'commands_id_format_check', $c$CHECK (id ~ '^[0-9a-f]{24}$')$c$),
+            ('commands', 'commands_crop_id_format_check', $c$CHECK (crop_id ~ '^[0-9a-f]{24}$')$c$),
+            ('commands', 'commands_actuator_id_format_check', $c$CHECK (actuator_id ~ '^[0-9a-f]{24}$')$c$),
             ('readings', 'readings_id_format_check', $c$CHECK (id ~ '^[0-9a-f]{24}$')$c$),
             ('readings', 'readings_crop_id_format_check', $c$CHECK (crop_id ~ '^[0-9a-f]{24}$')$c$),
             ('actuators', 'actuators_id_format_check', $c$CHECK (id ~ '^[0-9a-f]{24}$')$c$),
             ('actuators', 'actuators_crop_id_format_check', $c$CHECK (crop_id ~ '^[0-9a-f]{24}$')$c$),
-            ('commands', 'commands_id_format_check', $c$CHECK (id ~ '^[0-9a-f]{24}$')$c$),
-            ('commands', 'commands_crop_id_format_check', $c$CHECK (crop_id ~ '^[0-9a-f]{24}$')$c$),
-            ('commands', 'commands_actuator_id_format_check', $c$CHECK (actuator_id ~ '^[0-9a-f]{24}$')$c$),
             ('notifications', 'notifications_id_format_check', $c$CHECK (id ~ '^[0-9a-f]{24}$')$c$),
             ('notifications', 'notifications_user_id_format_check', $c$CHECK (user_id ~ '^[0-9a-f]{24}$')$c$),
             ('notifications', 'notifications_crop_id_format_check', $c$CHECK (crop_id IS NULL OR crop_id ~ '^[0-9a-f]{24}$')$c$),
-            ('password_reset_tokens', 'password_reset_tokens_id_format_check', $c$CHECK (id ~ '^[0-9a-f]{24}$')$c$),
-            ('password_reset_tokens', 'password_reset_tokens_user_id_format_check', $c$CHECK (user_id ~ '^[0-9a-f]{24}$')$c$),
-            ('channel_links', 'channel_links_id_format_check', $c$CHECK (id ~ '^[0-9a-f]{24}$')$c$),
-            ('channel_links', 'channel_links_user_id_format_check', $c$CHECK (user_id ~ '^[0-9a-f]{24}$')$c$),
             ('crop_channels', 'crop_channels_id_format_check', $c$CHECK (id ~ '^[0-9a-f]{24}$')$c$),
             ('crop_channels', 'crop_channels_crop_id_format_check', $c$CHECK (crop_id ~ '^[0-9a-f]{24}$')$c$),
             ('crop_channels', 'crop_channels_owner_id_format_check', $c$CHECK (owner_id ~ '^[0-9a-f]{24}$')$c$),
             ('virtual_devices', 'virtual_devices_id_format_check', $c$CHECK (id ~ '^[0-9a-f]{24}$')$c$),
             ('virtual_devices', 'virtual_devices_crop_id_format_check', $c$CHECK (crop_id ~ '^[0-9a-f]{24}$')$c$),
             ('virtual_devices', 'virtual_devices_owner_id_format_check', $c$CHECK (owner_id ~ '^[0-9a-f]{24}$')$c$),
+            ('password_reset_tokens', 'password_reset_tokens_id_format_check', $c$CHECK (id ~ '^[0-9a-f]{24}$')$c$),
+            ('password_reset_tokens', 'password_reset_tokens_user_id_format_check', $c$CHECK (user_id ~ '^[0-9a-f]{24}$')$c$),
+            ('channel_links', 'channel_links_id_format_check', $c$CHECK (id ~ '^[0-9a-f]{24}$')$c$),
+            ('channel_links', 'channel_links_user_id_format_check', $c$CHECK (user_id ~ '^[0-9a-f]{24}$')$c$),
             ('access_tokens', 'access_tokens_id_format_check', $c$CHECK (id ~ '^[0-9a-f]{24}$')$c$),
-            ('access_tokens', 'access_tokens_user_id_format_check', $c$CHECK (user_id ~ '^[0-9a-f]{24}$')$c$)
+            ('access_tokens', 'access_tokens_user_id_format_check', $c$CHECK (user_id ~ '^[0-9a-f]{24}$')$c$),
+            ('crops', 'crops_id_format_check', $c$CHECK (id ~ '^[0-9a-f]{24}$')$c$),
+            ('crops', 'crops_owner_id_format_check', $c$CHECK (owner_id ~ '^[0-9a-f]{24}$')$c$),
+            ('users', 'users_id_format_check', $c$CHECK (id ~ '^[0-9a-f]{24}$')$c$)
         ) AS definitions(table_name, constraint_name, definition)
     LOOP
         IF NOT EXISTS (
@@ -364,13 +365,14 @@ $format_checks$;
 
 -- Rangos físicos: la API ya los valida (readings.ValidateRanges), aquí se cierran también en el motor para que
 -- ninguna ruta de escritura (ingesta, SQL manual, restauración) pueda almacenar una lectura imposible.
+-- Mantiene orden hijo→padre para evitar deadlocks en línea.
 DO $range_checks$
 DECLARE
     item RECORD;
 BEGIN
     FOR item IN
         SELECT * FROM (VALUES
-            ('users', 'users_session_version_check', $c$CHECK (session_version >= 0)$c$),
+            ('commands', 'commands_duration_seconds_check', $c$CHECK (duration_seconds IS NULL OR duration_seconds > 0)$c$),
             ('readings', 'readings_ph_range_check', $c$CHECK (ph BETWEEN 0 AND 14)$c$),
             ('readings', 'readings_humidity_range_check', $c$CHECK (humidity BETWEEN 0 AND 100)$c$),
             ('readings', 'readings_soil_moisture_range_check', $c$CHECK (soil_moisture BETWEEN 0 AND 100)$c$),
@@ -379,10 +381,10 @@ BEGIN
             ('readings', 'readings_atmosphere_range_check', $c$CHECK (atmosphere BETWEEN 300 AND 1100)$c$),
             ('readings', 'readings_temperature_range_check', $c$CHECK (temperature BETWEEN -20 AND 60)$c$),
             ('readings', 'readings_metric_present_check', $c$CHECK (num_nonnulls(temperature, humidity, brightness, ph, tds, atmosphere, soil_moisture) > 0)$c$),
-            ('commands', 'commands_duration_seconds_check', $c$CHECK (duration_seconds IS NULL OR duration_seconds > 0)$c$),
-            ('channel_links', 'channel_links_failures_check', $c$CHECK (failures >= 0)$c$),
+            ('crop_channels', 'crop_channels_digest_hours_check', $c$CHECK (digest_hours IS NULL OR digest_hours BETWEEN 1 AND 24)$c$),
             ('virtual_devices', 'virtual_devices_interval_seconds_check', $c$CHECK (interval_seconds > 0)$c$),
-            ('crop_channels', 'crop_channels_digest_hours_check', $c$CHECK (digest_hours IS NULL OR digest_hours BETWEEN 1 AND 24)$c$)
+            ('channel_links', 'channel_links_failures_check', $c$CHECK (failures >= 0)$c$),
+            ('users', 'users_session_version_check', $c$CHECK (session_version >= 0)$c$)
         ) AS definitions(table_name, constraint_name, definition)
     LOOP
         IF NOT EXISTS (
